@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rusty Casino — One-Armed Bandit</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: #1b1b1f; /* matches egui dark theme */
+    }
+    /* The game canvas fills the whole window */
+    #rusty-canvas {
+      width: 100%;
+      height: 100vh;
+      display: block;
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="rusty-canvas"></canvas>
+  <!-- Trunk injects the wasm loader for the `rusty` binary here -->
+  <link data-trunk rel="rust" data-bin-name="rusty" data-type="main" data-wasm-opt="z" />
+</body>
+</html>
