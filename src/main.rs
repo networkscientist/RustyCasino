@@ -36,7 +36,15 @@ impl Lang {
 
     /// Label shown in the language dropdown.
     fn label(self, dicts: &HashMap<Lang, Dict>) -> String {
-        t(dicts, self, if self == Lang::English { "lang_english" } else { "lang_german" })
+        t(
+            dicts,
+            self,
+            if self == Lang::English {
+                "lang_english"
+            } else {
+                "lang_german"
+            },
+        )
     }
 }
 
@@ -315,12 +323,7 @@ impl SlotMachine {
         } else if a == b || b == c || a == c {
             let win = (self.bet as f32 * TWO_MATCH_MULTIPLIER as f32 * factor).floor() as i32;
             self.balance += win;
-            self.message = t_fmt(
-                &self.dicts,
-                self.lang,
-                "two_match",
-                &[&win.to_string()],
-            );
+            self.message = t_fmt(&self.dicts, self.lang, "two_match", &[&win.to_string()]);
         } else {
             self.message = t(&self.dicts, self.lang, "no_luck");
         }
@@ -381,11 +384,7 @@ impl SlotMachine {
                             0.0,
                             dim,
                         );
-                        painter.rect_stroke(
-                            hl,
-                            10.0,
-                            egui::Stroke::new(2.5, egui::Color32::GOLD),
-                        );
+                        painter.rect_stroke(hl, 10.0, egui::Stroke::new(2.5, egui::Color32::GOLD));
                     }
                     None => {
                         painter.rect_filled(screen, 0.0, dim);
@@ -484,23 +483,25 @@ impl SlotMachine {
             .collapsible(false)
             .default_width(430.0)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                    for line in flatten_markdown(CHANGELOG_MD) {
-                        // Headings and section titles get emphasis + spacing;
-                        // everything else is plain text.
-                        if line == "Changelog" {
-                            ui.add_space(6.0);
-                            ui.heading(&line);
-                        } else if line.starts_with('[')
-                            || (line.starts_with(char::is_uppercase) && !line.starts_with('•'))
-                        {
-                            ui.add_space(8.0);
-                            ui.strong(&line);
-                        } else {
-                            ui.label(&line);
+                egui::ScrollArea::vertical()
+                    .max_height(380.0)
+                    .show(ui, |ui| {
+                        for line in flatten_markdown(CHANGELOG_MD) {
+                            // Headings and section titles get emphasis + spacing;
+                            // everything else is plain text.
+                            if line == "Changelog" {
+                                ui.add_space(6.0);
+                                ui.heading(&line);
+                            } else if line.starts_with('[')
+                                || (line.starts_with(char::is_uppercase) && !line.starts_with('•'))
+                            {
+                                ui.add_space(8.0);
+                                ui.strong(&line);
+                            } else {
+                                ui.label(&line);
+                            }
                         }
-                    }
-                });
+                    });
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
                     if ui.button(t(&self.dicts, self.lang, "close")).clicked() {
@@ -559,11 +560,9 @@ impl eframe::App for SlotMachine {
                             };
                             let resp = ui.add_sized(
                                 [reel_size, reel_size],
-                                egui::Button::new(
-                                    egui::RichText::new(SYMBOLS[reel]).size(52.0),
-                                )
-                                .rounding(12.0)
-                                .stroke(stroke),
+                                egui::Button::new(egui::RichText::new(SYMBOLS[reel]).size(52.0))
+                                    .rounding(12.0)
+                                    .stroke(stroke),
                             );
                             if resp.clicked() {
                                 self.toggle_static(idx);
@@ -599,8 +598,7 @@ impl eframe::App for SlotMachine {
                         ui.add_space((ui.available_width() - slider_width) / 2.0);
                         let slider_resp = ui.add_sized(
                             [slider_width, 22.0],
-                            egui::Slider::new(&mut self.bet, MIN_BET..=MAX_BET)
-                                .text(slider_label),
+                            egui::Slider::new(&mut self.bet, MIN_BET..=MAX_BET).text(slider_label),
                         );
                         self.element_rects.insert("slider", slider_resp.rect);
                     });
@@ -612,12 +610,9 @@ impl eframe::App for SlotMachine {
                 ui.add_enabled_ui(play_enabled, |ui| {
                     let resp = ui.add_sized(
                         [220.0, 48.0],
-                        egui::Button::new(egui::RichText::new(t(
-                            &self.dicts,
-                            self.lang,
-                            "play",
-                        ))
-                        .size(22.0)),
+                        egui::Button::new(
+                            egui::RichText::new(t(&self.dicts, self.lang, "play")).size(22.0),
+                        ),
                     );
                     if resp.clicked() {
                         self.start_spin();
@@ -673,16 +668,12 @@ impl eframe::App for SlotMachine {
                     .show_ui(ui, |ui| {
                         for lang in Lang::all() {
                             let label = lang.label(&self.dicts);
-                            if ui
-                                .selectable_label(lang == self.lang, label)
-                                .clicked()
-                            {
+                            if ui.selectable_label(lang == self.lang, label).clicked() {
                                 self.lang = lang;
                                 // Refresh the status message so it isn't
                                 // stranded in the previous language.
                                 if self.spin_state == SpinState::Idle {
-                                    self.message =
-                                        t(&self.dicts, self.lang, "default_message");
+                                    self.message = t(&self.dicts, self.lang, "default_message");
                                 }
                             }
                         }
