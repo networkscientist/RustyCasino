@@ -314,9 +314,9 @@ impl SlotMachine {
                 self.lang,
                 "jackpot",
                 &[
-                    &SYMBOLS[a].to_owned(),
-                    &SYMBOLS[a].to_owned(),
-                    &SYMBOLS[a].to_owned(),
+                    SYMBOLS[a],
+                    SYMBOLS[a],
+                    SYMBOLS[a],
                     &win.to_string(),
                 ],
             );
