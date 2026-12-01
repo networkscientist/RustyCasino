@@ -2,6 +2,11 @@
 name = "rusty"
 version = "0.1.0"
 edition = "2024"
+authors = ["Peter Zweifel"]
+description = "Casino Game"
+homepage = "https://networkscientist.github.io/RustyCasino/"
+repository = "https://github.com/networkscientist/RustyCasino"
+
 
 [dependencies]
 eframe = "0.29"
