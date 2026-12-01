@@ -1,7 +1,10 @@
 use eframe::egui;
 use rand::Rng;
+use std::collections::HashMap;
 
 const SYMBOLS: [&str; 6] = ["🍒", "🍋", "🍊", "🍇", "🔔", "💎"];
+/// Embedded Keep-a-Changelog changelog (rendered by the version popup).
+const CHANGELOG_MD: &str = include_str!("../CHANGELOG.md");
 /// Payout multipliers for a 3-of-a-kind, indexed by symbol.
 const PAYOUTS: [i32; 6] = [5, 8, 10, 15, 25, 50];
 const TWO_MATCH_MULTIPLIER: i32 = 2;
@@ -9,6 +12,178 @@ const START_BALANCE: i32 = 1000;
 const MIN_BET: i32 = 1;
 const MAX_BET: i32 = 100;
 const SPIN_DURATION: f32 = 1.5;
+
+/// Intro tour: 0 = welcome … 5 = play button.
+const INTRO_LAST_STEP: usize = 5;
+
+// ---------------------------------------------------------------------------
+// Localization
+// ---------------------------------------------------------------------------
+
+/// Supported languages. The files are embedded at compile time via
+/// include_str!, so the wasm build ships them baked in — no runtime file
+/// loading is needed, which keeps desktop and web behavior identical.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Lang {
+    English,
+    German,
+}
+
+impl Lang {
+    fn all() -> [Lang; 2] {
+        [Lang::English, Lang::German]
+    }
+
+    /// Label shown in the language dropdown.
+    fn label(self, dicts: &HashMap<Lang, Dict>) -> String {
+        t(dicts, self, if self == Lang::English { "lang_english" } else { "lang_german" })
+    }
+}
+
+/// One flat string table per language: "key = value" lines.
+/// "{}" is a placeholder that `get_fmt` fills in order.
+type Dict = HashMap<String, String>;
+
+/// Parse a simple "key = value" locale file into a dictionary.
+fn parse_locale(text: &str) -> Dict {
+    let mut dict = Dict::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue; // comments and blank lines
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            dict.insert(key.trim().to_owned(), value.trim().to_owned());
+        }
+    }
+    dict
+}
+
+/// Load all embedded locales at startup. English doubles as the fallback
+/// for missing keys.
+fn load_dicts() -> HashMap<Lang, Dict> {
+    let mut map = HashMap::new();
+    map.insert(
+        Lang::English,
+        parse_locale(include_str!("../assets/locales/en.txt")),
+    );
+    map.insert(
+        Lang::German,
+        parse_locale(include_str!("../assets/locales/de.txt")),
+    );
+    map
+}
+
+/// Look up a translated string, falling back to English, then to the key
+/// itself (so a missing translation is visible, not a crash).
+fn t(dicts: &HashMap<Lang, Dict>, lang: Lang, key: &str) -> String {
+    dicts
+        .get(&lang)
+        .and_then(|d| d.get(key))
+        .or_else(|| dicts.get(&Lang::English).and_then(|d| d.get(key)))
+        .cloned()
+        .unwrap_or_else(|| key.to_owned())
+}
+
+/// Like `t`, but substitutes "{}" placeholders in order.
+fn t_fmt(dicts: &HashMap<Lang, Dict>, lang: Lang, key: &str, args: &[&str]) -> String {
+    let mut out = t(dicts, lang, key);
+    for arg in args {
+        if let Some(pos) = out.find("{}") {
+            out.replace_range(pos..pos + 2, arg);
+        }
+    }
+    out
+}
+
+fn intro_title_key(step: usize) -> &'static str {
+    match step {
+        0 => "intro_welcome_title",
+        1 => "intro_balance_title",
+        2 => "intro_reels_title",
+        3 => "intro_static_title",
+        4 => "intro_bet_title",
+        _ => "intro_play_title",
+    }
+}
+
+fn intro_body_key(step: usize) -> &'static str {
+    match step {
+        0 => "intro_welcome_body",
+        1 => "intro_balance_body",
+        2 => "intro_reels_body",
+        3 => "intro_static_body",
+        4 => "intro_bet_body",
+        _ => "intro_play_body",
+    }
+}
+
+fn intro_target(step: usize) -> Option<&'static str> {
+    match step {
+        1 => Some("balance"),
+        2 | 3 => Some("reels"),
+        4 => Some("slider"),
+        5 => Some("play"),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal Markdown rendering for the changelog panel
+// ---------------------------------------------------------------------------
+
+/// Flatten a chunk of Keep-a-Changelog markdown into plain text lines:
+/// headings lose their `#` marks, bullet points get "• ", emphasis and
+/// inline links are reduced to their visible text.
+fn flatten_markdown(md: &str) -> Vec<String> {
+    md.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            // Section headings ("### Added" etc.)
+            let line = line.trim_start_matches('#').trim();
+            // Bullet points ("- foo" / "* foo")
+            if let Some(item) = line.strip_prefix("- ").or(line.strip_prefix("* ")) {
+                format!("• {}", render_inline(item))
+            } else {
+                render_inline(line)
+            }
+        })
+        .collect()
+}
+
+/// Strip simple inline markdown: `code`, **bold**, *italic* and
+/// [text](url) links become their plain visible text.
+fn render_inline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' | '*' | '_' => {} // emphasis / code markers: drop
+            '[' => {
+                // Link: keep text until ']', skip "(url)"
+                let mut text = String::new();
+                for lc in chars.by_ref() {
+                    if lc == ']' {
+                        break;
+                    }
+                    text.push(lc);
+                }
+                // consume the "(...)" part if present
+                if chars.peek() == Some(&'(') {
+                    for pc in chars.by_ref() {
+                        if pc == ')' {
+                            break;
+                        }
+                    }
+                }
+                out.push_str(&text);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum SpinState {
@@ -26,10 +201,22 @@ struct SlotMachine {
     static_reels: [bool; 3],
     spin_state: SpinState,
     message: String,
+    /// Guided intro state.
+    intro_active: bool,
+    intro_step: usize,
+    /// Screen rects of key UI elements, captured each frame for the intro tour.
+    element_rects: HashMap<&'static str, egui::Rect>,
+    /// All language dictionaries (embedded at compile time).
+    dicts: HashMap<Lang, Dict>,
+    /// Currently selected UI language.
+    lang: Lang,
+    /// Changelog panel visibility (opened by clicking the version number).
+    changelog_open: bool,
 }
 
 impl Default for SlotMachine {
     fn default() -> Self {
+        let dicts = load_dicts();
         Self {
             balance: START_BALANCE,
             bet: 10,
@@ -38,7 +225,13 @@ impl Default for SlotMachine {
             reel3: 2,
             static_reels: [false; 3],
             spin_state: SpinState::Idle,
-            message: "Set your bet, then press PLAY!".to_string(),
+            message: t(&dicts, Lang::English, "default_message"),
+            intro_active: true,
+            intro_step: 0,
+            element_rects: HashMap::new(),
+            dicts,
+            lang: Lang::English,
+            changelog_open: false,
         }
     }
 }
@@ -59,7 +252,7 @@ impl SlotMachine {
     fn toggle_static(&mut self, reel: usize) {
         if self.spin_state == SpinState::Idle {
             self.static_reels[reel] = !self.static_reels[reel];
-            self.message = "Static slots are reset once all three symbols match.".to_string();
+            self.message = t(&self.dicts, self.lang, "static_reset_info");
         }
     }
 
@@ -69,7 +262,7 @@ impl SlotMachine {
             self.bet = bet;
             self.balance -= bet;
             self.spin_state = SpinState::Spinning(SPIN_DURATION);
-            self.message = "Spinning...".to_string();
+            self.message = t(&self.dicts, self.lang, "spinning");
         }
     }
 
@@ -108,17 +301,213 @@ impl SlotMachine {
             self.static_reels = [false; 3];
             let win = (self.bet as f32 * PAYOUTS[a] as f32 * factor).floor() as i32;
             self.balance += win;
-            self.message = format!(
-                "JACKPOT! {}{}{} — you win {}! (static slots reset)",
-                SYMBOLS[a], SYMBOLS[a], SYMBOLS[a], win
+            self.message = t_fmt(
+                &self.dicts,
+                self.lang,
+                "jackpot",
+                &[
+                    &SYMBOLS[a].to_owned(),
+                    &SYMBOLS[a].to_owned(),
+                    &SYMBOLS[a].to_owned(),
+                    &win.to_string(),
+                ],
             );
         } else if a == b || b == c || a == c {
             let win = (self.bet as f32 * TWO_MATCH_MULTIPLIER as f32 * factor).floor() as i32;
             self.balance += win;
-            self.message = format!("Two match — you win {}!", win);
+            self.message = t_fmt(
+                &self.dicts,
+                self.lang,
+                "two_match",
+                &[&win.to_string()],
+            );
         } else {
-            self.message = "No luck this time. Try again!".to_string();
+            self.message = t(&self.dicts, self.lang, "no_luck");
         }
+    }
+
+    /// The guided intro: dims the game, highlights the element of the current
+    /// step and shows a tooltip with Back / Next / Skip controls.
+    fn draw_intro(&mut self, ctx: &egui::Context) {
+        let step = self.intro_step;
+        let dicts = &self.dicts;
+        let lang = self.lang;
+        let screen = ctx.screen_rect();
+        let highlight = intro_target(step)
+            .and_then(|key| self.element_rects.get(key))
+            .copied()
+            .map(|r| r.expand(8.0));
+
+        // Block all clicks on the game underneath and dim the background
+        // (with a cut-out window around the highlighted element).
+        egui::Area::new(egui::Id::new("intro_blocker"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::LEFT_TOP, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.allocate_response(screen.size(), egui::Sense::click());
+                let painter = ui.painter();
+                let dim = egui::Color32::from_black_alpha(150);
+                match highlight {
+                    Some(hl) => {
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                screen.left_top(),
+                                egui::pos2(screen.right(), hl.top()),
+                            ),
+                            0.0,
+                            dim,
+                        );
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(screen.left(), hl.bottom()),
+                                screen.right_bottom(),
+                            ),
+                            0.0,
+                            dim,
+                        );
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(screen.left(), hl.top()),
+                                egui::pos2(hl.left(), hl.bottom()),
+                            ),
+                            0.0,
+                            dim,
+                        );
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(hl.right(), hl.top()),
+                                egui::pos2(screen.right(), hl.bottom()),
+                            ),
+                            0.0,
+                            dim,
+                        );
+                        painter.rect_stroke(
+                            hl,
+                            10.0,
+                            egui::Stroke::new(2.5, egui::Color32::GOLD),
+                        );
+                    }
+                    None => {
+                        painter.rect_filled(screen, 0.0, dim);
+                    }
+                }
+            });
+
+        // Place the tooltip next to the highlighted element
+        // (above it if there is room, otherwise below).
+        let (anchor, offset) = match highlight {
+            Some(hl) if hl.top() > screen.center().y => (
+                egui::Align2::CENTER_BOTTOM,
+                [
+                    hl.center().x - screen.center().x,
+                    -(screen.bottom() - hl.top() + 10.0),
+                ],
+            ),
+            Some(hl) => (
+                egui::Align2::CENTER_TOP,
+                [
+                    hl.center().x - screen.center().x,
+                    hl.bottom() - screen.top() + 10.0,
+                ],
+            ),
+            None => (egui::Align2::CENTER_CENTER, [0.0, 0.0]),
+        };
+
+        // Drawn in the Tooltip layer order so it always paints above (and
+        // clicks through to) the dim blocker below — clicking outside the
+        // panel can never bury it.
+        egui::Area::new(egui::Id::new("intro_tooltip"))
+            .order(egui::Order::Tooltip)
+            .anchor(anchor, offset)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(360.0);
+                    ui.heading(t(dicts, lang, intro_title_key(step)));
+                    ui.add_space(6.0);
+                    ui.label(t(dicts, lang, intro_body_key(step)));
+                    ui.add_space(6.0);
+                    ui.small(t_fmt(
+                        dicts,
+                        lang,
+                        "intro_step",
+                        &[&(step + 1).to_string(), &(INTRO_LAST_STEP + 1).to_string()],
+                    ));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if step > 0 && ui.button(t(dicts, lang, "intro_back")).clicked() {
+                            self.intro_step -= 1;
+                        }
+                        if step < INTRO_LAST_STEP
+                            && ui.button(t(dicts, lang, "intro_next")).clicked()
+                        {
+                            self.intro_step += 1;
+                        }
+                        if step == INTRO_LAST_STEP
+                            && ui.button(t(dicts, lang, "intro_finish")).clicked()
+                        {
+                            self.intro_active = false;
+                        }
+                        if ui.button(t(dicts, lang, "intro_skip")).clicked() {
+                            self.intro_active = false;
+                        }
+                    });
+                });
+            });
+    }
+
+    /// The changelog panel: dims the game (like the intro) and shows the
+    /// rendered CHANGELOG.md in a scrollable popup. Clicking outside or the
+    /// Close button closes it.
+    fn draw_changelog(&mut self, ctx: &egui::Context) {
+        let screen = ctx.screen_rect();
+
+        // Dim blocker that swallows clicks underneath.
+        egui::Area::new(egui::Id::new("changelog_blocker"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::LEFT_TOP, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let resp = ui.allocate_response(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(150));
+                if resp.clicked() {
+                    self.changelog_open = false;
+                }
+            });
+
+        // The panel itself, in the Tooltip layer so it floats above the
+        // dimmer and can never be buried by it (same lesson as the intro).
+        egui::Window::new(t(&self.dicts, self.lang, "changelog_title"))
+            .id(egui::Id::new("changelog_window"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .resizable(false)
+            .collapsible(false)
+            .default_width(430.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    for line in flatten_markdown(CHANGELOG_MD) {
+                        // Headings and section titles get emphasis + spacing;
+                        // everything else is plain text.
+                        if line == "Changelog" {
+                            ui.add_space(6.0);
+                            ui.heading(&line);
+                        } else if line.starts_with('[')
+                            || (line.starts_with(char::is_uppercase) && !line.starts_with('•'))
+                        {
+                            ui.add_space(8.0);
+                            ui.strong(&line);
+                        } else {
+                            ui.label(&line);
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.vertical_centered(|ui| {
+                    if ui.button(t(&self.dicts, self.lang, "close")).clicked() {
+                        self.changelog_open = false;
+                    }
+                });
+            });
     }
 }
 
@@ -134,13 +523,19 @@ impl eframe::App for SlotMachine {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(25.0);
-                ui.heading("🎰 Rusty Casino — One-Armed Bandit 🎰");
+                ui.heading(t(&self.dicts, self.lang, "title"));
                 ui.add_space(12.0);
 
-                ui.label(
-                    egui::RichText::new(format!("💰 Balance: {} credits", self.balance))
-                        .size(20.0),
+                let balance_resp = ui.label(
+                    egui::RichText::new(t_fmt(
+                        &self.dicts,
+                        self.lang,
+                        "balance",
+                        &[&self.balance.to_string()],
+                    ))
+                    .size(20.0),
                 );
+                self.element_rects.insert("balance", balance_resp.rect);
                 ui.add_space(18.0);
 
                 // Reels display — three framed boxes side by side.
@@ -177,11 +572,14 @@ impl eframe::App for SlotMachine {
                                 ui.add_space(spacing);
                             }
                         }
+                        self.element_rects.insert("reels", ui.min_rect());
                     });
                 });
-                ui.small(format!(
-                    "Click a reel to mark it static ({:.0}% payout)",
-                    self.payout_factor() * 100.0
+                ui.small(t_fmt(
+                    &self.dicts,
+                    self.lang,
+                    "static_hint",
+                    &[&format!("{:.0}", self.payout_factor() * 100.0)],
                 ));
 
                 ui.add_space(18.0);
@@ -189,16 +587,22 @@ impl eframe::App for SlotMachine {
                 // Bet slider (disabled while the reels are spinning),
                 // pinned to a fixed width so it sits in the horizontal center.
                 let spinning = self.spin_state != SpinState::Idle;
-                let slider_label = format!("🎲 Bet: {} credits", self.bet);
+                let slider_label = t_fmt(
+                    &self.dicts,
+                    self.lang,
+                    "bet_label",
+                    &[&self.bet.to_string()],
+                );
                 let slider_width = 300.0;
                 ui.add_enabled_ui(!spinning, |ui| {
                     ui.horizontal(|ui| {
                         ui.add_space((ui.available_width() - slider_width) / 2.0);
-                        ui.add_sized(
+                        let slider_resp = ui.add_sized(
                             [slider_width, 22.0],
                             egui::Slider::new(&mut self.bet, MIN_BET..=MAX_BET)
                                 .text(slider_label),
                         );
+                        self.element_rects.insert("slider", slider_resp.rect);
                     });
                 });
 
@@ -208,16 +612,25 @@ impl eframe::App for SlotMachine {
                 ui.add_enabled_ui(play_enabled, |ui| {
                     let resp = ui.add_sized(
                         [220.0, 48.0],
-                        egui::Button::new(egui::RichText::new("▶  PLAY").size(22.0)),
+                        egui::Button::new(egui::RichText::new(t(
+                            &self.dicts,
+                            self.lang,
+                            "play",
+                        ))
+                        .size(22.0)),
                     );
                     if resp.clicked() {
                         self.start_spin();
                     }
+                    self.element_rects.insert("play", resp.rect);
                 });
 
                 if self.balance < MIN_BET && !spinning {
                     ui.add_space(8.0);
-                    if ui.button("Insert credits (reset)").clicked() {
+                    if ui
+                        .button(t(&self.dicts, self.lang, "insert_credits"))
+                        .clicked()
+                    {
                         *self = SlotMachine::default();
                     }
                 }
@@ -227,14 +640,95 @@ impl eframe::App for SlotMachine {
 
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "3-of-a-kind pays ×{}…×{} the bet · 2 match pays ×{}",
-                        PAYOUTS[0], PAYOUTS[5], TWO_MATCH_MULTIPLIER
+                    egui::RichText::new(t_fmt(
+                        &self.dicts,
+                        self.lang,
+                        "payout_info",
+                        &[
+                            &PAYOUTS[0].to_string(),
+                            &PAYOUTS[5].to_string(),
+                            &TWO_MATCH_MULTIPLIER.to_string(),
+                        ],
                     ))
                     .small(),
                 );
             });
         });
+
+        // Guided intro overlay (drawn last so it sits on top of everything).
+        if self.intro_active {
+            self.draw_intro(ctx);
+        }
+
+        // Language switcher, top left corner. Lives in the Tooltip layer so
+        // it stays clickable above the intro blocker.
+        egui::Area::new(egui::Id::new("lang_selector"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::LEFT_TOP, [10.0, 10.0])
+            .show(ctx, |ui| {
+                let current = self.lang.label(&self.dicts);
+                egui::ComboBox::from_id_salt("lang_combo")
+                    .selected_text(current)
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for lang in Lang::all() {
+                            let label = lang.label(&self.dicts);
+                            if ui
+                                .selectable_label(lang == self.lang, label)
+                                .clicked()
+                            {
+                                self.lang = lang;
+                                // Refresh the status message so it isn't
+                                // stranded in the previous language.
+                                if self.spin_state == SpinState::Idle {
+                                    self.message =
+                                        t(&self.dicts, self.lang, "default_message");
+                                }
+                            }
+                        }
+                    });
+            });
+
+        // Small help button to re-open the tour at any time. Also lives in
+        // the Tooltip layer so it stays clickable above the intro blocker.
+        egui::Area::new(egui::Id::new("help_button"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::RIGHT_TOP, [-10.0, 10.0])
+            .show(ctx, |ui| {
+                if ui
+                    .small_button(t(&self.dicts, self.lang, "how_to_play"))
+                    .clicked()
+                {
+                    self.intro_active = true;
+                    self.intro_step = 0;
+                }
+            });
+
+        // Version number, bottom right corner (read from Cargo.toml).
+        // Clicking it opens the changelog panel.
+        egui::Area::new(egui::Id::new("version_label"))
+            .order(egui::Order::Background)
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-8.0, -6.0])
+            .show(ctx, |ui| {
+                if ui
+                    .add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .small()
+                                .weak(),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    self.changelog_open = true;
+                }
+            });
+
+        // The changelog panel, drawn last so it sits above everything.
+        if self.changelog_open {
+            self.draw_changelog(ctx);
+        }
     }
 }
 
