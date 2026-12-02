@@ -6,12 +6,19 @@ const SYMBOLS: [&str; 6] = ["🍒", "🍋", "🍊", "🍇", "🔔", "💎"];
 /// Embedded Keep-a-Changelog changelog (rendered by the version popup).
 const CHANGELOG_MD: &str = include_str!("../CHANGELOG.md");
 /// Payout multipliers for a 3-of-a-kind, indexed by symbol.
-const PAYOUTS: [i32; 6] = [5, 8, 10, 15, 25, 50];
-const TWO_MATCH_MULTIPLIER: i32 = 2;
-const START_BALANCE: i32 = 1000;
-const MIN_BET: i32 = 1;
-const MAX_BET: i32 = 100;
+/// Rare symbols (high index) pay more, but appear rarely (see REEL_WEIGHTS).
+const PAYOUTS: [u8; 6] = [8, 12, 15, 22, 35, 60];
+/// Fraction of the bet paid back for exactly two matching reels.
+/// Deliberately below 1.0: a "win" that slowly drains the balance.
+const TWO_MATCH_PAYOUT: f32 = 0.6;
+/// Reel weights (out of 100): common cheap symbols, rare expensive ones.
+const REEL_WEIGHTS: [u8; 6] = [30, 25, 20, 15, 8, 2];
+const START_BALANCE: i32 = 100;
+const MIN_BET: u8 = 1;
+const MAX_BET: u8 = 100;
 const SPIN_DURATION: f32 = 1.5;
+/// Total of REEL_WEIGHTS; the weights are percentages of 100.
+const REEL_TOTAL_WEIGHT: u32 = 100;
 
 /// Intro tour: 0 = welcome … 5 = play button.
 const INTRO_LAST_STEP: usize = 5;
@@ -201,7 +208,7 @@ enum SpinState {
 
 struct SlotMachine {
     balance: i32,
-    bet: i32,
+    bet: u8,
     reel1: usize,
     reel2: usize,
     reel3: usize,
@@ -220,6 +227,10 @@ struct SlotMachine {
     lang: Lang,
     /// Changelog panel visibility (opened by clicking the version number).
     changelog_open: bool,
+    /// Whether the dark theme is active (default: dark).
+    dark_mode: bool,
+    /// Last theme pushed to the browser (wasm only), to avoid repeated calls.
+    applied_theme: Option<String>,
 }
 
 impl Default for SlotMachine {
@@ -240,8 +251,23 @@ impl Default for SlotMachine {
             dicts,
             lang: Lang::English,
             changelog_open: false,
+            dark_mode: true,
+            applied_theme: None,
         }
     }
+}
+
+/// Draw a symbol index with the weighted distribution of REEL_WEIGHTS.
+fn weighted_reel(rng: &mut impl Rng) -> usize {
+    let roll: u32 = rng.gen_range(0..REEL_TOTAL_WEIGHT);
+    let mut acc = 0u32;
+    for (idx, &w) in REEL_WEIGHTS.iter().enumerate() {
+        acc += w as u32;
+        if roll < acc {
+            return idx;
+        }
+    }
+    SYMBOLS.len() - 1 // unreachable; REEL_WEIGHTS sums to REEL_TOTAL_WEIGHT
 }
 
 impl SlotMachine {
@@ -265,10 +291,10 @@ impl SlotMachine {
     }
 
     fn start_spin(&mut self) {
-        let bet = self.bet.clamp(MIN_BET, self.balance);
-        if self.balance >= bet && self.spin_state == SpinState::Idle {
+        let bet = self.bet.min(self.balance.max(0) as u8);
+        if self.balance >= bet as i32 && self.spin_state == SpinState::Idle {
             self.bet = bet;
-            self.balance -= bet;
+            self.balance -= bet as i32;
             self.spin_state = SpinState::Spinning(SPIN_DURATION);
             self.message = t(&self.dicts, self.lang, "spinning");
         }
@@ -284,13 +310,13 @@ impl SlotMachine {
             // Shuffle only the reels that are not marked static.
             let mut rng = rand::thread_rng();
             if !self.static_reels[0] {
-                self.reel1 = rng.gen_range(0..SYMBOLS.len());
+                self.reel1 = weighted_reel(&mut rng);
             }
             if !self.static_reels[1] {
-                self.reel2 = rng.gen_range(0..SYMBOLS.len());
+                self.reel2 = weighted_reel(&mut rng);
             }
             if !self.static_reels[2] {
-                self.reel3 = rng.gen_range(0..SYMBOLS.len());
+                self.reel3 = weighted_reel(&mut rng);
             }
 
             if remaining == 0.0 {
@@ -321,7 +347,9 @@ impl SlotMachine {
                 ],
             );
         } else if a == b || b == c || a == c {
-            let win = (self.bet as f32 * TWO_MATCH_MULTIPLIER as f32 * factor).floor() as i32;
+            // "Losses disguised as a win": the pair pays back less than the
+            // bet, keeping the balance trending towards zero overall.
+            let win = (self.bet as f32 * TWO_MATCH_PAYOUT * factor).floor() as i32;
             self.balance += win;
             self.message = t_fmt(&self.dicts, self.lang, "two_match", &[&win.to_string()]);
         } else {
@@ -534,7 +562,7 @@ impl eframe::App for SlotMachine {
                         "balance",
                         &[&self.balance.to_string()],
                     ))
-                    .size(20.0),
+                        .size(20.0),
                 );
                 self.element_rects.insert("balance", balance_resp.rect);
                 ui.add_space(18.0);
@@ -606,7 +634,7 @@ impl eframe::App for SlotMachine {
 
                 ui.add_space(10.0);
 
-                let play_enabled = self.balance >= self.bet && !spinning;
+                let play_enabled = self.balance >= self.bet as i32 && !spinning;
                 ui.add_enabled_ui(play_enabled, |ui| {
                     let resp = ui.add_sized(
                         [220.0, 48.0],
@@ -620,7 +648,7 @@ impl eframe::App for SlotMachine {
                     self.element_rects.insert("play", resp.rect);
                 });
 
-                if self.balance < MIN_BET && !spinning {
+                if self.balance < MIN_BET as i32 && !spinning {
                     ui.add_space(8.0);
                     if ui
                         .button(t(&self.dicts, self.lang, "insert_credits"))
@@ -642,10 +670,10 @@ impl eframe::App for SlotMachine {
                         &[
                             &PAYOUTS[0].to_string(),
                             &PAYOUTS[5].to_string(),
-                            &TWO_MATCH_MULTIPLIER.to_string(),
+                            &format!("{}", TWO_MATCH_PAYOUT * 100.0),
                         ],
                     ))
-                    .small(),
+                        .small(),
                 );
             });
         });
@@ -695,6 +723,38 @@ impl eframe::App for SlotMachine {
                 }
             });
 
+        // Theme toggle, bottom left corner: dark/light mode switch.
+        egui::Area::new(egui::Id::new("theme_toggle"))
+            .order(egui::Order::Background)
+            .anchor(egui::Align2::LEFT_BOTTOM, [8.0, -6.0])
+            .show(ctx, |ui| {
+                let (icon, hint_key) = if self.dark_mode {
+                    ("☀", "switch_to_light")
+                } else {
+                    ("🌙", "switch_to_dark")
+                };
+                let btn = ui
+                    .add(egui::Button::new(icon).rounding(10.0))
+                    .on_hover_text(t(&self.dicts, self.lang, hint_key));
+                if btn.clicked() {
+                    self.dark_mode = !self.dark_mode;
+                }
+            });
+
+        // Apply the selected theme. Track the last applied theme so we only
+        // ping the browser (to recolor the page background) when it changes.
+        let theme = if self.dark_mode { "dark" } else { "light" };
+        if self.applied_theme.as_deref() != Some(theme) {
+            self.applied_theme = Some(theme.to_owned());
+            #[cfg(target_arch = "wasm32")]
+            set_page_theme(theme);
+        }
+        if self.dark_mode {
+            ctx.set_visuals(egui::Visuals::dark());
+        } else {
+            ctx.set_visuals(egui::Visuals::light());
+        }
+
         // Version number, bottom right corner (read from Cargo.toml).
         // Clicking it opens the changelog panel.
         egui::Area::new(egui::Id::new("version_label"))
@@ -708,7 +768,7 @@ impl eframe::App for SlotMachine {
                                 .small()
                                 .weak(),
                         )
-                        .sense(egui::Sense::click()),
+                            .sense(egui::Sense::click()),
                     )
                     .clicked()
                 {
@@ -719,6 +779,25 @@ impl eframe::App for SlotMachine {
         // The changelog panel, drawn last so it sits above everything.
         if self.changelog_open {
             self.draw_changelog(ctx);
+        }
+    }
+}
+
+/// Recolor the surrounding web page to match the game theme, so no dark
+/// slivers peek out at the edges during resizes or slow first frames.
+#[cfg(target_arch = "wasm32")]
+fn set_page_theme(theme: &str) {
+    let color = if theme == "dark" {
+        "#1b1b1f"
+    } else {
+        "#ffffff"
+    };
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        if let Some(root) = doc.document_element() {
+            let _ = root.set_attribute(
+                "style",
+                &format!("background-color: {};", color),
+            );
         }
     }
 }
